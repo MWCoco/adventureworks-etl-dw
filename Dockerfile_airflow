@@ -1,0 +1,23 @@
+FROM apache/airflow:2.8.1-python3.10
+
+USER root
+
+# Instala as dependencias de sistema
+RUN apt-get clean && apt-get update -y && apt-get install -y --no-install-recommends \
+    curl apt-transport-https gnupg2 unixodbc-dev gcc g++
+
+# Adiciona o repositorio oficial da Microsoft para o Debian 12 (Bookworm)
+RUN curl https://packages.microsoft.com/keys/microsoft.asc | apt-key add -
+RUN curl https://packages.microsoft.com/config/debian/12/prod.list > /etc/apt/sources.list.d/mssql-release.list
+
+# Instala o driver ODBC 18 do SQL Server
+RUN apt-get update -y && ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18
+
+USER airflow
+
+ARG AIRFLOW_VERSION=2.8.1
+ARG PYTHON_VERSION=3.10
+
+COPY requirements.txt /requirements.txt
+RUN pip install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" -r /requirements.txt \
+    --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"

@@ -1,0 +1,7 @@
+pandas
+SQLAlchemy<2.0
+psycopg2-binary
+pyodbc
+python-dotenv
+apache-airflow-providers-microsoft-mssql
+apache-airflow-providers-postgres

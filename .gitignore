@@ -1,0 +1,17 @@
+# Airflow: logs gerados em execução (mantém a pasta no repositório)
+logs/*
+!logs/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+*.pkl
+
+# Segredos / configurações locais
+.env
+
+# Sistema e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

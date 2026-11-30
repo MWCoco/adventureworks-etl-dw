@@ -1,0 +1,150 @@
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: Dockerfile_airflow
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &airflow-common-env
+    AIRFLOW__WEBSERVER__SECRET_KEY: "${AIRFLOW_SECRET_KEY:-chave_secreta_de_demonstracao}"
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:-airflow}:${AIRFLOW_DB_PASSWORD:-airflow}@postgres_airflow:5432/${AIRFLOW_DB_NAME:-airflow}
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./logs:/opt/airflow/logs
+    - ./plugins:/opt/airflow/plugins
+  depends_on:
+    postgres_airflow:
+      condition: service_healthy
+
+services:
+
+  postgres_dw:
+    image: postgres:15
+    container_name: postgres_dw
+    environment:
+      POSTGRES_USER: ${DW_USER:-admin_dw}
+      POSTGRES_PASSWORD: ${DW_PASSWORD:-password_dw}
+      POSTGRES_DB: ${DW_DATABASE:-adventureworks_dw}
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - ./sql:/docker-entrypoint-initdb.d/
+    restart: unless-stopped
+
+  sqlserver_oltp:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: sqlserver_oltp
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:-AdventureWorks@2026!}"
+    ports:
+      - "127.0.0.1:1433:1433"
+    volumes:
+      - ./backup:/var/opt/mssql/backup
+    healthcheck:
+      test: ['CMD-SHELL', '/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+
+  sqlserver_restore:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: sqlserver_restore
+    environment:
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:-AdventureWorks@2026!}"
+    depends_on:
+      sqlserver_oltp:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        /opt/mssql-tools18/bin/sqlcmd \
+          -S sqlserver_oltp \
+          -U sa \
+          -P "$$MSSQL_SA_PASSWORD" \
+          -C -b \
+          -Q "
+            IF DB_ID('AdventureWorks2016') IS NULL
+            RESTORE DATABASE AdventureWorks2016
+            FROM DISK = '/var/opt/mssql/backup/AdventureWorks2016.bak'
+            WITH
+              MOVE 'AdventureWorks2016_Data' TO '/var/opt/mssql/data/AdventureWorks2016.mdf',
+              MOVE 'AdventureWorks2016_Log'  TO '/var/opt/mssql/data/AdventureWorks2016_log.ldf';
+          "
+    restart: "no"
+
+  postgres_airflow:
+    image: postgres:13
+    container_name: postgres_airflow
+    environment:
+      POSTGRES_USER: ${AIRFLOW_DB_USER:-airflow}
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:-airflow}
+      POSTGRES_DB: ${AIRFLOW_DB_NAME:-airflow}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+
+  airflow-init:
+    <<: *airflow-common
+    container_name: airflow_init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        /entrypoint airflow version
+        airflow connections delete postgres_dw || true
+        airflow connections delete mssql_oltp || true
+        airflow connections add postgres_dw \
+          --conn-type postgres --conn-host postgres_dw --conn-port 5432 \
+          --conn-schema "$$DW_DATABASE" --conn-login "$$DW_USER" --conn-password "$$DW_PASSWORD"
+        airflow connections add mssql_oltp \
+          --conn-type mssql --conn-host sqlserver_oltp --conn-port 1433 \
+          --conn-schema AdventureWorks2016 --conn-login sa --conn-password "$$MSSQL_SA_PASSWORD"
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin}
+      DW_USER: ${DW_USER:-admin_dw}
+      DW_PASSWORD: ${DW_PASSWORD:-password_dw}
+      DW_DATABASE: ${DW_DATABASE:-adventureworks_dw}
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:-AdventureWorks@2026!}"
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: airflow_webserver
+    command: webserver
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    depends_on:
+      postgres_airflow:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    restart: always
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: airflow_scheduler
+    command: scheduler
+    depends_on:
+      postgres_airflow:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    restart: always
